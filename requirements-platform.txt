@@ -6,3 +6,5 @@ plotly>=5.20
 PyYAML>=6.0
 jsonschema>=4.23,<5
 rfc3339-validator==0.1.4
+requests>=2.32,<3
+tzdata>=2024.1

@@ -1,0 +1,1040 @@
+{
+  "type": "object",
+  "properties": {
+    "contract": {
+      "const": "FinancialResearchRequestV1"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+    },
+    "operation": {
+      "enum": [
+        "health",
+        "normalize",
+        "sync"
+      ]
+    },
+    "input_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "contract",
+    "schema_version",
+    "request_id",
+    "operation",
+    "input_hash",
+    "as_of",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://research-platform.local/contracts/financial-research/v1/request.schema.json",
+  "title": "FinancialResearchRequestV1",
+  "$defs": {
+    "event": {
+      "type": "object",
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "kind": {
+          "enum": [
+            "monthly_revenue",
+            "quarterly_report",
+            "annual_report",
+            "investor_conference",
+            "preliminary_results"
+          ]
+        },
+        "issuer": {
+          "type": "object",
+          "properties": {
+            "market": {
+              "enum": [
+                "TWSE",
+                "TPEX"
+              ]
+            },
+            "code": {
+              "type": "string",
+              "pattern": "^[0-9A-Za-z]{2,12}$"
+            },
+            "identity": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "listing_segment": {
+              "type": "object",
+              "properties": {
+                "start": {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "end": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "market",
+            "code"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "identity"
+              ],
+              "not": {
+                "required": [
+                  "listing_segment"
+                ]
+              }
+            },
+            {
+              "required": [
+                "listing_segment"
+              ],
+              "not": {
+                "required": [
+                  "identity"
+                ]
+              }
+            }
+          ]
+        },
+        "source_event_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "period": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "end": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "start",
+            "end",
+            "label"
+          ],
+          "additionalProperties": false
+        },
+        "status": {
+          "enum": [
+            "scheduled",
+            "released",
+            "cancelled"
+          ]
+        },
+        "scheduled": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "certainty": {
+                  "enum": [
+                    "confirmed",
+                    "estimated"
+                  ]
+                }
+              },
+              "required": [
+                "date",
+                "at",
+                "certainty"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "published": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "date": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "precision": {
+              "enum": [
+                "timestamp",
+                "date",
+                "unknown"
+              ]
+            },
+            "verified": {
+              "type": "boolean"
+            },
+            "source_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 2048
+            },
+            "locator": {
+              "anyOf": [
+                {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "pointer": {
+                          "type": "string",
+                          "maxLength": 2048,
+                          "pattern": "^/"
+                        }
+                      },
+                      "required": [
+                        "pointer"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "row": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000
+                        },
+                        "field": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        }
+                      },
+                      "required": [
+                        "row",
+                        "field"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "page": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        },
+                        "field": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048
+                        }
+                      },
+                      "required": [
+                        "page",
+                        "field"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "at",
+            "date",
+            "precision",
+            "verified",
+            "source_id",
+            "locator"
+          ],
+          "additionalProperties": false
+        },
+        "first_seen_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "retrieved_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "legacy_available_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "industry": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2048
+        },
+        "revision": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "original",
+                "amendment",
+                "postponement",
+                "cancellation"
+              ]
+            },
+            "supersedes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "kind",
+            "supersedes"
+          ],
+          "additionalProperties": false
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "metric": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "currency": {
+                "enum": [
+                  "TWD",
+                  null
+                ]
+              },
+              "unit": {
+                "enum": [
+                  "TWD",
+                  "thousand_TWD",
+                  "million_TWD",
+                  "TWD/share",
+                  "percent",
+                  "ratio",
+                  "shares",
+                  "thousand_shares"
+                ]
+              },
+              "original": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "currency": {
+                    "enum": [
+                      "TWD",
+                      null
+                    ]
+                  },
+                  "unit": {
+                    "enum": [
+                      "TWD",
+                      "thousand_TWD",
+                      "million_TWD",
+                      "TWD/share",
+                      "percent",
+                      "ratio",
+                      "shares",
+                      "thousand_shares"
+                    ]
+                  }
+                },
+                "required": [
+                  "value",
+                  "currency",
+                  "unit"
+                ],
+                "additionalProperties": false
+              },
+              "period": {
+                "type": "object",
+                "properties": {
+                  "start": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "end": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  }
+                },
+                "required": [
+                  "start",
+                  "end",
+                  "label"
+                ],
+                "additionalProperties": false
+              },
+              "basis": {
+                "type": "object",
+                "properties": {
+                  "nature": {
+                    "enum": [
+                      "actual",
+                      "guidance"
+                    ]
+                  },
+                  "period": {
+                    "enum": [
+                      "standalone",
+                      "ytd"
+                    ]
+                  },
+                  "scope": {
+                    "enum": [
+                      "consolidated",
+                      "separate"
+                    ]
+                  },
+                  "eps": {
+                    "enum": [
+                      "basic",
+                      "diluted",
+                      "not_applicable"
+                    ]
+                  },
+                  "assurance": {
+                    "enum": [
+                      "preliminary",
+                      "reviewed",
+                      "audited"
+                    ]
+                  },
+                  "accounting_standard": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "nature",
+                  "period",
+                  "scope",
+                  "eps",
+                  "assurance"
+                ],
+                "additionalProperties": false
+              },
+              "proof": {
+                "type": "object",
+                "properties": {
+                  "source_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "locator": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "pointer": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "pattern": "^/"
+                          }
+                        },
+                        "required": [
+                          "pointer"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "row": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 10000
+                          },
+                          "field": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048
+                          }
+                        },
+                        "required": [
+                          "row",
+                          "field"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048
+                          },
+                          "field": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "field"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "raw_value": {
+                    "type": [
+                      "string",
+                      "number",
+                      "null"
+                    ],
+                    "maxLength": 2048
+                  },
+                  "verified": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "source_id",
+                  "locator",
+                  "raw_value",
+                  "verified"
+                ],
+                "additionalProperties": false
+              },
+              "numeric_verified": {
+                "type": "boolean"
+              },
+              "eligible_for_trading": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "metric",
+              "value",
+              "currency",
+              "unit",
+              "original",
+              "period",
+              "basis",
+              "proof"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 200
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "maxLength": 4096
+              },
+              "raw_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "raw_text": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 4194304
+              },
+              "media_type": {
+                "enum": [
+                  "application/json",
+                  "text/csv",
+                  "text/html"
+                ]
+              },
+              "retrieved_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              "artifact_pointer": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "source_id",
+              "url",
+              "raw_sha256",
+              "raw_text",
+              "media_type",
+              "retrieved_at",
+              "artifact_pointer"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 20,
+          "minItems": 1
+        },
+        "availability": {
+          "type": "object",
+          "properties": {
+            "historical_at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "live_at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "selected_at": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "enum": [
+                "verified",
+                "pending"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "historical_replay",
+                "live"
+              ]
+            }
+          },
+          "required": [
+            "historical_at",
+            "live_at",
+            "selected_at",
+            "status",
+            "mode"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "event_id",
+        "kind",
+        "issuer",
+        "source_event_id",
+        "period",
+        "status",
+        "scheduled",
+        "published",
+        "first_seen_at",
+        "retrieved_at",
+        "legacy_available_at",
+        "title",
+        "industry",
+        "revision",
+        "facts",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "period": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "end": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "locator": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "pointer": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^/"
+            }
+          },
+          "required": [
+            "pointer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "row": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "row",
+            "field"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "page",
+            "field"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "health"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "normalize"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "records": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "maxItems": 2000,
+                "minItems": 1
+              },
+              "mode": {
+                "enum": [
+                  "historical_replay",
+                  "live"
+                ]
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "source_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "maxLength": 4096
+                    },
+                    "raw_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "raw_text": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 4194304
+                    },
+                    "media_type": {
+                      "enum": [
+                        "application/json",
+                        "text/csv",
+                        "text/html"
+                      ]
+                    },
+                    "retrieved_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:Z|[+-]\\d{2}:\\d{2})$"
+                    },
+                    "artifact_pointer": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 2048
+                    }
+                  },
+                  "required": [
+                    "source_id",
+                    "url",
+                    "raw_sha256",
+                    "raw_text",
+                    "media_type",
+                    "retrieved_at",
+                    "artifact_pointer"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 80
+              }
+            },
+            "required": [
+              "records"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "sync"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "source_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "maxItems": 24,
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "context": {
+                "type": "object"
+              },
+              "mode": {
+                "enum": [
+                  "historical_replay",
+                  "live"
+                ]
+              }
+            },
+            "required": [
+              "source_ids"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
+}
