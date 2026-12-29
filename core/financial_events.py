@@ -241,7 +241,10 @@ def evidence(source, locator, cache=None):
 
 @lru_cache(maxsize=3)
 def _validator(name):
-    schema = json.loads((ROOT/'contracts/financial-research/v1'/f'{name}.schema.json').read_text(encoding='utf-8'))
+    schema_name = 'request' if name == 'source' else name
+    schema = json.loads((ROOT/'contracts/financial-research/v1'/f'{schema_name}.schema.json').read_text(encoding='utf-8'))
+    if name == 'source':
+        schema = schema['$defs']['event']['properties']['sources']['items']
     return Draft202012Validator(schema, format_checker=FormatChecker())
 
 

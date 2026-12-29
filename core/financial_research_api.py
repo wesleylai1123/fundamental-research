@@ -14,6 +14,9 @@ def _normalize(records, *, mode, as_of, source_registry=(), deadline=None, origi
     origins = origins if origins is not None else []
     registry = {}
     def register(source):
+        # Rejected events may still contribute valid raw evidence, but malformed
+        # metadata must never leak into the shared result registry.
+        validate_schema(source, 'source')
         if source['raw_text'] is not None:
             if hashlib.sha256(source['raw_text'].encode('utf-8')).hexdigest() != source['raw_sha256']:
                 raise ValueError('Shared source raw hash mismatch')

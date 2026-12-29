@@ -72,6 +72,45 @@ class FinancialApiTests(unittest.TestCase):
         self.assertEqual(response['result']['rejected'][0]['index'], 1)
         self.assertTrue(response['errors'])
 
+    def test_malformed_embedded_sources_cannot_poison_a_partial_result_registry(self):
+        mutations = [lambda source: source.update(media_type='application/pdf'),
+                     lambda source: source.update(media_type='application/octet-stream'),
+                     lambda source: source.update(unexpected='SYNTHETIC unsupported metadata')]
+        for variant, mutate in enumerate(mutations):
+            with self.subTest(variant=variant):
+                good = event(); invalid = event()
+                invalid.update(event_id='synthetic-invalid-event', source_event_id='synthetic-invalid-document')
+                source = invalid['sources'][0]; raw = json.loads(source['raw_text'])
+                raw['synthetic_source_variant'] = variant
+                source['raw_text'] = json.dumps(raw)
+                source['raw_sha256'] = hashlib.sha256(source['raw_text'].encode()).hexdigest()
+                mutate(source)
+                try:
+                    response = self.execute('normalize', {'records': [good, invalid]})
+                except ValueError as error:
+                    self.fail('A malformed source escaped per-record isolation: '+str(error))
+                self.assertEqual(response['status'], 'blocked')
+                self.assertEqual([row['event_id'] for row in response['result']['events']], [good['event_id']])
+                self.assertEqual([row['index'] for row in response['result']['rejected']], [1])
+                self.assertEqual(response['errors'], response['result']['rejected'])
+                self.assertEqual([row['raw_sha256'] for row in response['result']['sources']],
+                                 [good['sources'][0]['raw_sha256']])
+                self.module().validate_schema(response, 'result')
+
+    def test_valid_raw_sources_survive_other_canonical_record_rejections(self):
+        good = event(); invalid = event()
+        source = invalid['sources'][0]; raw = json.loads(source['raw_text'])
+        raw['synthetic_note'] = 'SYNTHETIC rejected business record with valid source metadata'
+        source['raw_text'] = json.dumps(raw)
+        source['raw_sha256'] = hashlib.sha256(source['raw_text'].encode()).hexdigest()
+        invalid['status'] = 'invalid-status'
+        response = self.execute('normalize', {'records': [good, invalid]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(len(response['result']['events']), 1)
+        self.assertEqual([row['index'] for row in response['result']['rejected']], [1])
+        self.assertEqual({row['raw_sha256'] for row in response['result']['sources']},
+                         {good['sources'][0]['raw_sha256'], source['raw_sha256']})
+
     def test_tampered_envelope_schema_and_nonfinite_inputs_rejected(self):
         api = self.module(); item = request('health', {}); item['input_hash'] = '0'*64
         with self.assertRaises(ValueError): api.execute(item)
