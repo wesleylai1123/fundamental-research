@@ -22,6 +22,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 ROOT = Path(__file__).resolve().parents[1]
 MAX_BYTES = 24 * 1024 * 1024
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
+MAX_SOURCES = 2000
 OFFICIAL_HOSTS = frozenset({'openapi.twse.com.tw', 'www.twse.com.tw', 'twse.com.tw',
                           'www.tpex.org.tw', 'tpex.org.tw', 'mops.twse.com.tw',
                           'mopsov.twse.com.tw', 'mopsfin.twse.com.tw', 'doc.twse.com.tw'})
@@ -255,6 +256,23 @@ def validate_schema(value, name):
         raise ValueError('Financial contract: ' + error.message[:1000])
 
 
+def validate_source(source, *, evidence_cache=None):
+    """One metadata/content boundary for embedded sources and shared registries."""
+    validate_schema(source, 'source')
+    official_url(source['url'], reference_only=True)
+    timestamp(source['retrieved_at'])
+    if source['raw_text'] is not None:
+        content = source['raw_text'].encode('utf-8')
+        if len(content) > MAX_SOURCE_BYTES:
+            raise ValueError('Source text exceeds 4 MiB UTF-8 byte bound')
+        key = ('hash', source['raw_sha256'], source['raw_text'])
+        if evidence_cache is None or key not in evidence_cache:
+            if hashlib.sha256(content).hexdigest() != source['raw_sha256']:
+                raise ValueError('Raw source hash mismatch')
+            if evidence_cache is not None:
+                evidence_cache[key] = True
+
+
 def _period(period):
     start, end = date.fromisoformat(period['start']), date.fromisoformat(period['end'])
     if start > end:
@@ -353,7 +371,6 @@ def normalize_event(record, *, mode='historical_replay', as_of, source_registry=
     registry = {source['raw_sha256']: source for source in source_registry}
     cache = evidence_cache if evidence_cache is not None else {}
     for source in item['sources']:
-        official_url(source['url'], reference_only=True)
         source['retrieved_at'] = iso(timestamp(source['retrieved_at']))
         if timestamp(source['retrieved_at']) > retrieved:
             raise ValueError('Event retrieval cannot predate its source')
@@ -361,14 +378,7 @@ def normalize_event(record, *, mode='historical_replay', as_of, source_registry=
         resolved = {**source, 'raw_text': None if source['media_type'] == 'application/pdf' else
                     source['raw_text'] if source['raw_text'] is not None
                     else registry.get(source['raw_sha256'], {}).get('raw_text')}
-        if resolved['raw_text'] is not None:
-            if len(resolved['raw_text'].encode('utf-8')) > MAX_SOURCE_BYTES:
-                raise ValueError('Source text exceeds 4 MiB')
-            validation_key = ('hash', source['raw_sha256'], resolved['raw_text'])
-            if validation_key not in cache:
-                if hashlib.sha256(resolved['raw_text'].encode('utf-8')).hexdigest() != source['raw_sha256']:
-                    raise ValueError('Raw source hash mismatch')
-                cache[validation_key] = True
+        validate_source(resolved, evidence_cache=cache)
         sources[source['source_id']] = resolved
     publication = item['published']; precise = None; release_day = None
     if publication['precision'] == 'timestamp':

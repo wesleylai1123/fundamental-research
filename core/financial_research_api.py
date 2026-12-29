@@ -1,29 +1,31 @@
 """Additive, bounded FinancialResearch V1 request/response contract."""
 from __future__ import annotations
 
-import hashlib
 import time
-from core.financial_events import normalize_event, payload_hash, reconcile_event_indices, timestamp, validate_schema
+from core.financial_events import (MAX_SOURCES, normalize_event, payload_hash, reconcile_event_indices,
+                                   timestamp, validate_schema, validate_source)
 from core import financial_sources as sources
 
 SYNC_WORK_SECONDS = 30.0
 
 
-def _normalize(records, *, mode, as_of, source_registry=(), deadline=None, origins=None, index_offset=0):
+class SourceCapacityError(ValueError):
+    """A record would exceed the request-wide distinct source budget."""
+
+
+def _normalize(records, *, mode, as_of, source_registry=(), deadline=None, origins=None, index_offset=0, registry=None):
     events = []; coverage = []; rejected = []; cache = {}
     origins = origins if origins is not None else []
-    registry = {}
+    registry = registry if registry is not None else {}
     def register(source):
         # Rejected events may still contribute valid raw evidence, but malformed
         # metadata must never leak into the shared result registry.
-        validate_schema(source, 'source')
-        if source['raw_text'] is not None:
-            if hashlib.sha256(source['raw_text'].encode('utf-8')).hexdigest() != source['raw_sha256']:
-                raise ValueError('Shared source raw hash mismatch')
-            if registry.get(source['raw_sha256'], {}).get('raw_text') is None:
-                registry[source['raw_sha256']] = source
-        elif source['media_type'] == 'application/pdf':
-            registry.setdefault(source['raw_sha256'], source)
+        validate_source(source, evidence_cache=cache)
+        key = source['raw_sha256']
+        if key not in registry and len(registry) >= MAX_SOURCES:
+            raise SourceCapacityError(f'Aggregate source capacity of {MAX_SOURCES} distinct hashes exceeded at {key}; record not ingested')
+        if key not in registry or (registry[key]['raw_text'] is None and source['raw_text'] is not None):
+            registry[key] = source
     for source in source_registry: register(source)
     for index, record in enumerate(records):
         index += index_offset
@@ -45,11 +47,16 @@ def _normalize(records, *, mode, as_of, source_registry=(), deadline=None, origi
                     label = f'Source row {failure["index"]}: ' if 'index' in failure else ''
                     rejected.append({**failure, 'index': index, 'message': label+failure['message']})
         except (ValueError, TypeError, KeyError, OverflowError) as error:
-            failure = {'code': 'INVALID_RECORD', 'message': str(error)[:1000], 'index': index}
-            if isinstance(record.get('source_id'), str):
-                failure['source_id'] = record['source_id']
-                coverage.append({'source_id': record['source_id'], 'status': 'failed', 'event_count': 0,
-                                 'gaps': ['No complete source coverage established'], 'error': str(error)[:1000]})
+            capacity = isinstance(error, SourceCapacityError)
+            failure = {'code': 'SOURCE_CAPACITY_EXCEEDED' if capacity else 'INVALID_RECORD', 'message': str(error)[:1000], 'index': index}
+            source_id = record.get('source_id')
+            if capacity and not isinstance(source_id, str):
+                source_id = record['sources'][0]['source_id']
+            if isinstance(source_id, str):
+                failure['source_id'] = source_id
+                coverage.append({'source_id': source_id, 'status': 'failed', 'event_count': 0,
+                                 'gaps': ['Aggregate source capacity exceeded; record not ingested and coverage is partial'
+                                          if capacity else 'No complete source coverage established'], 'error': str(error)[:1000]})
             rejected.append(failure)
     if len(events) > 10000: raise ValueError('Normalized event count exceeds 10000')
     for event in events:
@@ -99,9 +106,9 @@ def execute(request):
     if payload_hash(request['payload']) != request['input_hash']:
         raise ValueError('Financial input hash mismatch')
     operation = request['operation']; payload = request['payload']; mode = payload.get('mode', 'historical_replay')
-    events = []; coverage = []; rejected = []; errors = []; registry = []; origins = []
+    events = []; coverage = []; rejected = []; errors = []; origins = []; shared_registry = {}
     if operation == 'normalize':
-        events, coverage, rejected, registry = _normalize(payload['records'], mode=mode, as_of=request['as_of'], source_registry=payload.get('sources', []), origins=origins)
+        events, coverage, rejected, _ = _normalize(payload['records'], mode=mode, as_of=request['as_of'], source_registry=payload.get('sources', []), origins=origins, registry=shared_registry)
         errors.extend(rejected)
     elif operation == 'sync':
         deadline = started_at + SYNC_WORK_SECONDS
@@ -118,10 +125,9 @@ def execute(request):
                     raise sources.SourceTimeoutError('Aggregate sync work timed out; source was not started')
                 imported = sources.fetch_official(source_id, timeout=min(sources.FETCH_TIMEOUT_SECONDS, remaining))
                 imported['context'] = payload.get('context', {})
-                imported_events, imported_coverage, imported_rejected, imported_sources = _normalize(
-                    [imported], mode=mode, as_of=request['as_of'], deadline=deadline, origins=origins, index_offset=index)
+                imported_events, imported_coverage, imported_rejected, _ = _normalize(
+                    [imported], mode=mode, as_of=request['as_of'], deadline=deadline, origins=origins, index_offset=index, registry=shared_registry)
                 events.extend(imported_events); coverage.extend(imported_coverage); rejected.extend(imported_rejected)
-                registry.extend(imported_sources)
                 errors.extend(imported_rejected)
             except (ValueError, OSError, TypeError, KeyError) as error:
                 errors.append({'code': 'SOURCE_TIMEOUT' if isinstance(error, sources.SourceTimeoutError) else 'SOURCE_FETCH_FAILED',
@@ -130,7 +136,7 @@ def execute(request):
                                  'gaps': ['Source fetch failed; no coverage established'], 'error': str(error)[:1000]})
     events, collisions = _reconcile(events, origins, coverage)
     rejected.extend(collisions); errors.extend(collisions)
-    registry = list({source['raw_sha256']: source for source in registry}.values())
+    registry = list(shared_registry.values())
     response = {'contract': 'FinancialResearchResultV1', 'schema_version': '1.0.0',
                 **{key: request[key] for key in ('request_id', 'operation', 'input_hash', 'as_of')},
                 'status': 'blocked' if errors or any(row['status'] != 'succeeded' for row in coverage) else 'succeeded',

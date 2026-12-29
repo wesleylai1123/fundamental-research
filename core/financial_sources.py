@@ -67,14 +67,28 @@ def fetch_official(source_id, *, timeout=FETCH_TIMEOUT_SECONDS):
                                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    completed = False
     try:
         content, errors = process.communicate(timeout=max(0, deadline-time.monotonic()))
+        completed = True
     except subprocess.TimeoutExpired as error:
-        process.kill()
-        # This worker creates no descendants: kill + communicate reaps it and closes
-        # inherited pipes, so blocked resolver calls cannot delay Python/CLI exit.
-        process.communicate()
         raise SourceTimeoutError('Official source timed out (including DNS and retries)') from error
+    finally:
+        # This owned worker creates no descendants. Reap it and close its pipes
+        # on every exit, including KeyboardInterrupt and transport failures.
+        try:
+            if not completed:
+                if process.poll() is None:
+                    process.kill()
+                try:
+                    # communicate also joins Windows pipe-reader threads before
+                    # the streams are closed; wait alone leaves them racing.
+                    process.communicate()
+                finally:
+                    process.wait()
+        finally:
+            for stream in (process.stdout, process.stderr):
+                stream.close()
     if len(content) > 2*MAX_SOURCE_BYTES + 65536:
         raise ValueError('Official worker output exceeds bounded response size')
     if process.returncode:

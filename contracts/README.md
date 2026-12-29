@@ -31,6 +31,28 @@ opaque artifact pointer. For replay, send both `records: result.events`
 and `sources: result.sources` to normalize. Standalone canonical inputs may embed
 raw evidence directly. Registry content hashes are checked before proofs are used;
 the worker never opens artifact pointers as files or fetches reference URLs.
+Shared and embedded source entries pass the same metadata/content checks before
+registration: public HTTPS hostname, no credentials or fragment, exact RFC3339
+retrieval timestamp, at most 4 MiB of UTF-8 text bytes, and a matching content hash.
+These checks run even when the hash is already registered. Invalid shared registry
+entries reject the request; invalid embedded entries produce indexed record errors
+while valid records and evidence remain available.
+
+The aggregate registry budget is **2,000 distinct `raw_sha256` values per request**,
+shared across all records and sync sources. `payload.sources` and `result.sources`
+each accept at most 2,000 entries, so archives of 2,000 documents support replay.
+Embedded source entries, original imports, pointer-only references, and valid sources
+retained from rejected records all consume this budget. Repeated hashes consume one
+slot. Registration occurs before event ingestion. A new embedded/import source beyond
+the budget is not registered and its record is not ingested: the response is `blocked`
+with an indexed `SOURCE_CAPACITY_EXCEEDED` error, failed partial coverage, and earlier
+valid events/sources retained. Valid sources registered earlier within that rejected
+record remain retained and count toward the budget. Oversized or invalid global
+`payload.sources` rejects the request before record processing. Clients should batch
+larger archives and preserve every blocked/error response; source evidence is never
+silently truncated. Independent hard bounds remain 24 MiB per JSON request/result,
+depth 32, and 2,000,000 JSON values; exceeding these raises an explicit capacity
+`ValueError` (CLI exit 2), without a silently shortened result.
 The complete
 synthetic canonical input is [synthetic-event.example.json](financial-research/v1/synthetic-event.example.json).
 No real issuer data is included in this example. Canonical normalized event keys:

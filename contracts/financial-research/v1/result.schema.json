@@ -313,7 +313,7 @@
               }
             ]
           },
-          "maxItems": 80
+          "maxItems": 2000
         }
       },
       "required": [

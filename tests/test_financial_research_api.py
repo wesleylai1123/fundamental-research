@@ -46,6 +46,14 @@ def preliminary_import(title='SYNTHETIC ONE', value='-1.5', **fields):
     return item
 
 
+def document_event(index):
+    item = event(); item.update(event_id='synthetic-event-'+str(index), source_event_id='synthetic-document-'+str(index))
+    raw = json.loads(item['sources'][0]['raw_text']); raw['synthetic_document'] = index
+    item['sources'][0]['raw_text'] = json.dumps(raw)
+    item['sources'][0]['raw_sha256'] = hashlib.sha256(item['sources'][0]['raw_text'].encode()).hexdigest()
+    return item
+
+
 class FinancialApiTests(unittest.TestCase):
     def module(self):
         self.assertIsNotNone(importlib.util.find_spec('core.financial_research_api'), 'financial request contract is missing')
@@ -110,6 +118,136 @@ class FinancialApiTests(unittest.TestCase):
         self.assertEqual([row['index'] for row in response['result']['rejected']], [1])
         self.assertEqual({row['raw_sha256'] for row in response['result']['sources']},
                          {good['sources'][0]['raw_sha256'], source['raw_sha256']})
+
+    def test_shared_and_embedded_sources_require_the_same_public_https_semantics(self):
+        urls = ['file:///C:/untrusted-source', 'https://localhost/private', 'http://127.0.0.1/private',
+                'https://user:secret@ir.example.com/private', 'https://ir.example.com/document#fragment']
+        for url in urls:
+            with self.subTest(url=url, location='shared'):
+                item = document_event(2); source = deepcopy(item['sources'][0]); source['url'] = url
+                item['sources'][0]['raw_text'] = None
+                with patch('requests.get', side_effect=AssertionError('References must never be fetched')):
+                    with self.assertRaises(ValueError):
+                        self.execute('normalize', {'records': [item], 'sources': [source]})
+                    with self.assertRaises(ValueError):
+                        self.execute('normalize', {'records': [item], 'sources': [document_event(2)['sources'][0], source]})
+            with self.subTest(url=url, location='embedded'):
+                with patch('requests.get', side_effect=AssertionError('References must never be fetched')):
+                    invalid = document_event(3); invalid['sources'][0]['url'] = url
+                    response = self.execute('normalize', {'records': [event(), invalid]})
+                self.assertEqual(response['status'], 'blocked')
+                self.assertEqual([row['index'] for row in response['result']['rejected']], [1])
+                self.assertEqual(len(response['result']['events']), 1)
+                self.assertEqual([row['url'] for row in response['result']['sources']], [event()['sources'][0]['url']])
+
+    def test_source_utf8_byte_limit_applies_before_registry_mutation(self):
+        item = document_event(2); source = item['sources'][0]
+        raw = json.loads(source['raw_text']); raw['synthetic_padding'] = '漢' * (4*1024*1024//3)
+        source['raw_text'] = json.dumps(raw, ensure_ascii=False)
+        source['raw_sha256'] = hashlib.sha256(source['raw_text'].encode()).hexdigest()
+        self.assertGreater(len(source['raw_text'].encode()), 4*1024*1024)
+        self.assertLess(len(source['raw_text']), 4*1024*1024)
+        response = self.execute('normalize', {'records': [event(), item]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(len(response['result']['events']), 1)
+        self.assertEqual([row['raw_sha256'] for row in response['result']['sources']], [event()['sources'][0]['raw_sha256']])
+        reference = deepcopy(item); reference['sources'][0]['raw_text'] = None
+        with self.assertRaisesRegex(ValueError, '4 MiB'):
+            self.execute('normalize', {'records': [reference], 'sources': [source]})
+
+    def test_eighty_and_eighty_one_distinct_documents_normalize_and_replay(self):
+        for count in (80, 81):
+            with self.subTest(count=count):
+                try:
+                    response = self.execute('normalize', {'records': [document_event(index) for index in range(count)]})
+                except ValueError as error:
+                    self.fail('Valid source archive failed after normalization: '+str(error))
+                self.assertEqual(response['status'], 'succeeded', response['errors'])
+                self.assertEqual(len(response['result']['events']), count)
+                self.assertEqual(len(response['result']['sources']), count)
+                replay = self.execute('normalize', {'records': response['result']['events'], 'sources': response['result']['sources']})
+                self.assertEqual(replay['result']['events'], response['result']['events'])
+
+    def test_two_thousand_source_archive_and_duplicate_hashes_fit_the_same_replay_budget(self):
+        count = 2000
+        try:
+            response = self.execute('normalize', {'records': [document_event(index) for index in range(count)]})
+        except ValueError as error:
+            self.fail('The archival source budget must support 2000 documents: '+str(error))
+        self.assertEqual(response['status'], 'succeeded', response['errors'])
+        self.assertEqual(len(response['result']['sources']), count)
+        full_replay = self.execute('normalize', {'records': response['result']['events'], 'sources': response['result']['sources']})
+        self.assertEqual(full_replay['status'], 'succeeded', full_replay['errors'])
+        self.assertEqual(full_replay['result']['events'], response['result']['events'])
+        duplicate = deepcopy(response['result']['events'][0])
+        replay = self.execute('normalize', {'records': [duplicate, deepcopy(duplicate)], 'sources': response['result']['sources']})
+        self.assertEqual(replay['status'], 'succeeded', replay['errors'])
+        self.assertEqual(len(replay['result']['events']), 1)
+        self.assertEqual(len(replay['result']['sources']), count)
+
+    def test_source_budget_counts_valid_evidence_from_rejected_records_and_blocks_overflow(self):
+        invalid = document_event(0); invalid['status'] = 'invalid-status'
+        extra = document_event(2000)['sources'][0]; extra['source_id'] = 'synthetic-extra-source'
+        invalid['sources'].append(extra)
+        records = [invalid] + [document_event(index) for index in range(1, 2000)]
+        try:
+            response = self.execute('normalize', {'records': records})
+        except ValueError as error:
+            self.fail('Source overflow must retain an explicit partial result: '+str(error))
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(len(response['result']['events']), 1998)
+        self.assertEqual(len(response['result']['sources']), 2000)
+        self.assertEqual([(row['index'], row['code']) for row in response['result']['rejected']],
+                         [(0, 'INVALID_RECORD'), (1999, 'SOURCE_CAPACITY_EXCEEDED')])
+        self.assertIn(extra['raw_sha256'], {row['raw_sha256'] for row in response['result']['sources']})
+        self.assertTrue(any('source' in gap.lower() and 'capacity' in gap.lower()
+                            for row in response['result']['coverage'] for gap in row['gaps']))
+
+    def test_malformed_oversized_source_collection_cannot_bypass_the_aggregate_budget(self):
+        invalid = document_event(1)
+        invalid['sources'] = [document_event(index)['sources'][0] for index in range(1, 2002)]
+        response = self.execute('normalize', {'records': [document_event(0), invalid]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(len(response['result']['events']), 1)
+        self.assertEqual(len(response['result']['sources']), 2000)
+        self.assertEqual([(row['index'], row['code']) for row in response['result']['rejected']],
+                         [(1, 'SOURCE_CAPACITY_EXCEEDED')])
+
+    def test_fetch_interruption_reaps_the_real_owned_child_and_closes_pipes(self):
+        self.module(); sources = importlib.import_module('core.financial_sources')
+        real_popen = subprocess.Popen; children = []; original_communicate = []
+        def interrupted_worker(*args, **kwargs):
+            child = real_popen([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+            children.append(child); communicate = child.communicate; original_communicate.append(communicate)
+            calls = 0
+            def interrupted(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    self.assertIsNone(child.poll(), 'The real owned child must still be running before interruption')
+                    try:
+                        communicate(timeout=.05)
+                    except subprocess.TimeoutExpired:
+                        raise KeyboardInterrupt('SYNTHETIC cancellation after pipe readers started')
+                    self.fail('The real owned worker unexpectedly finished before interruption')
+                return communicate(*args, **kwargs)
+            child.communicate = interrupted
+            return child
+        try:
+            with patch.object(sources.subprocess, 'Popen', side_effect=interrupted_worker):
+                with self.assertRaises(KeyboardInterrupt):
+                    sources.fetch_official('twse_monthly_revenue', timeout=2)
+            self.assertIsNotNone(children[0].poll(), 'Cancellation left the owned child running')
+            self.assertTrue(children[0].stdout.closed)
+            self.assertTrue(children[0].stderr.closed)
+        finally:
+            for child, communicate in zip(children, original_communicate):
+                if child.poll() is None:
+                    child.kill()
+                if not child.stdout.closed or not child.stderr.closed:
+                    communicate(timeout=5)
+                child.wait(timeout=5)
+                child.stdout.close(); child.stderr.close()
 
     def test_tampered_envelope_schema_and_nonfinite_inputs_rejected(self):
         api = self.module(); item = request('health', {}); item['input_hash'] = '0'*64
