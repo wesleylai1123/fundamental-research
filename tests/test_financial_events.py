@@ -129,6 +129,33 @@ class FinancialEventTests(unittest.TestCase):
         item = event(); item['sources'][0]['url'] = 'https://pr.tsmc.com/chinese/news/3131'
         self.assertEqual(self.normalize(item)['sources'][0]['url'], item['sources'][0]['url'])
 
+    def test_pdf_metadata_reference_is_preserved_and_page_proofs_remain_unverified(self):
+        item = event('annual_report'); source = item['sources'][0]
+        source.update(media_type='application/pdf', raw_text=None, artifact_pointer='opaque:synthetic-pdf',
+                      url='https://ir.example.com/synthetic-annual.pdf')
+        item['published']['locator'] = {'page': '1', 'field': 'publication'}
+        item['facts'][0]['proof']['locator'] = {'page': '7', 'field': 'basic EPS'}
+        normalized = self.normalize(item)
+        self.assertEqual(normalized['sources'][0], {**source, 'retrieved_at': '2024-05-17T01:00:00+00:00'})
+        self.assertEqual(normalized['facts'][0]['proof']['locator'], {'page': '7', 'field': 'basic EPS'})
+        self.assertFalse(normalized['published']['verified'])
+        self.assertFalse(normalized['facts'][0]['proof']['verified'])
+        self.assertFalse(normalized['facts'][0]['numeric_verified'])
+        self.assertFalse(normalized['facts'][0]['eligible_for_trading'])
+        self.assertEqual(normalized['availability']['status'], 'pending')
+        self.assertIsNone(normalized['availability']['selected_at'])
+
+    def test_pdf_text_is_rejected_in_embedded_and_shared_source_schemas(self):
+        item = event(); item['sources'][0]['media_type'] = 'application/pdf'
+        with self.assertRaises(ValueError): self.normalize(item)
+        from tests.test_financial_research_api import request
+        shared = deepcopy(item['sources'][0]); item['sources'][0]['raw_text'] = None
+        with self.assertRaises(ValueError):
+            self.module().validate_schema(request('normalize', {'records': [item], 'sources': [shared]}), 'request')
+        result_source = self.module()._validator('result').schema['properties']['result']['properties']['sources']['items']
+        from jsonschema import Draft202012Validator
+        self.assertTrue(list(Draft202012Validator(result_source).iter_errors(shared)))
+
     def test_extraction_date_is_never_publication_proof(self):
         item = event(); source = item['sources'][0]
         source['raw_text'] = json.dumps({'eps': '-1.50', '出表日期': '2024-05-15'})

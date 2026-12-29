@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 import requests
 
 from core.financial_events import (KINDS, MAX_SOURCE_BYTES, ROOT, SCALES, normalize_event, number,
-                                   official_url, payload_hash, source_date, source_rows, strict_json, timestamp)
+                                   official_url, payload_hash, reconcile_event_indices, source_date, source_rows, strict_json, timestamp)
 
 FETCH_TIMEOUT_SECONDS = 20.0
 
@@ -254,7 +254,7 @@ def _convert(row, index, item, source, context, source_reference):
     return result
 
 
-def normalize_import(item, *, mode, as_of, deadline=None):
+def normalize_import(item, *, mode, as_of, deadline=None, reconcile=True, row_indices=None):
     required = {'source_id', 'format', 'text', 'raw_sha256', 'url', 'first_seen_at', 'retrieved_at', 'context'}
     if set(item) != required: raise ValueError('Original import fields must match documented contract')
     source = SOURCES.get(item['source_id']) or IMPORT_SOURCES.get(item['source_id'])
@@ -282,7 +282,7 @@ def normalize_import(item, *, mode, as_of, deadline=None):
                  'raw_text': item['text'], 'media_type': MEDIA[item['format']],
                  'retrieved_at': item['retrieved_at'], 'artifact_pointer': None}
     events = []; rejected = []; cache = {}; observed = set(); excluded = 0
-    event_rows = {}; collisions = set(); interrupted = False
+    event_rows = []; interrupted = False
     event_reference = {**reference, 'raw_text': None, 'artifact_pointer': 'sha256:'+item['raw_sha256']}
     for index, row in enumerate(rows):
         if deadline is not None and time.monotonic() >= deadline:
@@ -299,20 +299,22 @@ def normalize_import(item, *, mode, as_of, deadline=None):
             observed.add(row_code)
             converted = _convert(row, index, item, source, context, event_reference)
             normalized = normalize_event(converted, mode=mode, as_of=as_of, source_registry=[reference], evidence_cache=cache)
-            event_id = normalized['event_id']
-            if source['category'] in ('investor_conference', 'preliminary_results'):
-                if event_id in event_rows or event_id in collisions:
-                    if event_id in event_rows:
-                        events = [event for event in events if event['event_id'] != event_id]
-                        rejected.append({'code': 'DOCUMENT_ID_COLLISION', 'message': 'Unresolved document identity collision; supply an official serial/time identifier',
-                                         'index': event_rows.pop(event_id), 'source_id': item['source_id']})
-                    collisions.add(event_id)
-                    raise ValueError('Unresolved document identity collision; supply an official serial/time identifier')
-                event_rows[event_id] = index
             events.append(normalized)
+            event_rows.append(index)
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             rejected.append({'code': 'INVALID_SOURCE_ROW', 'message': str(error)[:1000], 'index': index, 'source_id': item['source_id']})
     gaps = ['Snapshot/import does not establish complete market or historical coverage']
+    if reconcile:
+        kept, conflicting = reconcile_event_indices(events)
+        for index in conflicting:
+            rejected.append({'code': 'DOCUMENT_ID_COLLISION', 'message': 'Unresolved document identity collision; all conflicting candidates quarantined; supply an official serial/time identifier',
+                             'index': event_rows[index], 'source_id': item['source_id']})
+        if conflicting:
+            gaps.append('Document identity collision; conflicting candidates quarantined and coverage is partial')
+        events = [events[index] for index in kept]
+        event_rows = [event_rows[index] for index in kept]
+    if row_indices is not None:
+        row_indices.extend(event_rows)
     if any(event['published']['precision'] == 'unknown' for event in events):
         gaps.append('Publication time unavailable; extraction dates are not publication evidence')
     if source['category'] in ('investor_conference', 'preliminary_results'):

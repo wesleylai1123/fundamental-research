@@ -283,6 +283,47 @@ def _publication_locator(locator):
         raise ValueError('Publication proof requires an explicit publication field or container')
 
 
+def reconcile_event_indices(events):
+    """Return unique candidate indices and quarantine every ambiguous identity group.
+
+    Event IDs and source document identities are aliases. Acquisition metadata,
+    raw snapshot hashes and proof locations are deliberately outside the claims
+    comparison, so a refreshed snapshot does not manufacture a new document.
+    """
+    parents = list(range(len(events))); aliases = {}; claims = []
+
+    def root(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for index, event in enumerate(events):
+        identity = {key: event[key] for key in ('issuer', 'kind', 'source_event_id', 'period', 'revision')}
+        for alias in (('event', event['event_id']), ('document', payload_hash(identity))):
+            if alias in aliases:
+                parents[root(index)] = root(aliases[alias])
+            else:
+                aliases[alias] = index
+        claim = {key: event[key] for key in ('kind', 'issuer', 'source_event_id', 'period', 'status',
+                                             'scheduled', 'legacy_available_at', 'title', 'industry', 'revision')}
+        claim['published'] = {key: event['published'][key] for key in ('at', 'date', 'precision')}
+        claim['facts'] = sorted((
+            {key: fact[key] for key in ('metric', 'value', 'currency', 'unit', 'original', 'period', 'basis')}
+            for fact in event['facts']), key=payload_hash)
+        claims.append(payload_hash(claim))
+    groups = {}
+    for index in range(len(events)):
+        groups.setdefault(root(index), []).append(index)
+    kept = []; conflicting = []
+    for indices in groups.values():
+        if len({claims[index] for index in indices}) > 1:
+            conflicting.extend(indices)
+        else:
+            kept.append(indices[0])
+    return sorted(kept), sorted(conflicting)
+
+
 def normalize_event(record, *, mode='historical_replay', as_of, source_registry=(), evidence_cache=None):
     """Validate evidence and compute availability; never infer a publication time."""
     if mode not in ('historical_replay', 'live'):
@@ -314,7 +355,8 @@ def normalize_event(record, *, mode='historical_replay', as_of, source_registry=
         if timestamp(source['retrieved_at']) > retrieved:
             raise ValueError('Event retrieval cannot predate its source')
         if source['source_id'] in sources: raise ValueError('Duplicate source identity')
-        resolved = {**source, 'raw_text': source['raw_text'] if source['raw_text'] is not None
+        resolved = {**source, 'raw_text': None if source['media_type'] == 'application/pdf' else
+                    source['raw_text'] if source['raw_text'] is not None
                     else registry.get(source['raw_sha256'], {}).get('raw_text')}
         if resolved['raw_text'] is not None:
             if len(resolved['raw_text'].encode('utf-8')) > MAX_SOURCE_BYTES:
@@ -341,14 +383,15 @@ def normalize_event(record, *, mode='historical_replay', as_of, source_registry=
     if publication['verified']:
         if not publication['source_id'] or not publication['locator']:
             raise ValueError('Verified publication needs raw evidence linkage')
-        _publication_locator(publication['locator'])
         proven, raw = evidence(sources[publication['source_id']], publication['locator'], cache)
         if not proven:
             publication['verified'] = False
-        elif publication['precision'] == 'timestamp' and timestamp(raw) != precise:
-            raise ValueError('Publication timestamp evidence mismatch')
-        elif publication['precision'] == 'date' and source_date(raw).isoformat() != publication['date']:
-            raise ValueError('Publication date evidence mismatch')
+        else:
+            _publication_locator(publication['locator'])
+            if publication['precision'] == 'timestamp' and timestamp(raw) != precise:
+                raise ValueError('Publication timestamp evidence mismatch')
+            if publication['precision'] == 'date' and source_date(raw).isoformat() != publication['date']:
+                raise ValueError('Publication date evidence mismatch')
     if precise: publication['at'] = iso(precise)
     if item['scheduled'] is not None:
         scheduled = item['scheduled']
@@ -404,6 +447,8 @@ def normalize_event(record, *, mode='historical_replay', as_of, source_registry=
                 if raw != proof['raw_value'] or number(raw) != raw_number:
                     raise ValueError('Numeric raw evidence mismatch')
                 numeric_verified = raw_number is not None
+            else:
+                proof['verified'] = False
         fact['numeric_verified'] = numeric_verified
         fact['eligible_for_trading'] = bool(numeric_verified and selected and selected <= as_of_time
                                             and item['status'] == 'released' and basis['nature'] == 'actual')

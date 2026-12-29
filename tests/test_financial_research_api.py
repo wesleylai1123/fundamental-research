@@ -36,6 +36,16 @@ def monthly_import(format='json', market='TWSE'):
                         'currency': 'TWD', 'unit': 'thousand_TWD', 'assurance': 'preliminary'}}
 
 
+def preliminary_import(title='SYNTHETIC ONE', value='-1.5', **fields):
+    item = monthly_import()
+    row = {'公司代號': '9999', '主旨': title, '發言日期': '113/05/15', '基本每股盈餘（元）': value, **fields}
+    item.update(source_id='mops_preliminary_results', text=json.dumps([row], ensure_ascii=False),
+                url='https://mops.twse.com.tw/mops/web/t05st01')
+    item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+    item['context'].update(market='TWSE', period=event()['period'], basis_period='ytd')
+    return item
+
+
 class FinancialApiTests(unittest.TestCase):
     def module(self):
         self.assertIsNotNone(importlib.util.find_spec('core.financial_research_api'), 'financial request contract is missing')
@@ -142,6 +152,108 @@ class FinancialApiTests(unittest.TestCase):
         self.assertEqual(response['status'], 'succeeded', response['errors'])
         self.assertEqual(len({e['event_id'] for e in response['result']['events']}), 2)
 
+    def test_separate_import_collisions_quarantine_every_candidate_and_keep_partial_coverage(self):
+        records = [preliminary_import(), preliminary_import('SYNTHETIC TWO', '-1.4'), preliminary_import(), monthly_import()]
+        response = self.execute('normalize', {'records': records})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual([e['kind'] for e in response['result']['events']], ['monthly_revenue'])
+        self.assertEqual(len(response['result']['sources']), 3)
+        failures = response['result']['rejected']
+        self.assertEqual({row['index'] for row in failures}, {0, 1, 2})
+        self.assertTrue(all(row['source_id'] == 'mops_preliminary_results' for row in failures))
+        self.assertTrue(all('Source row 0:' in row['message'] and 'collision' in row['message'].lower() for row in failures))
+        coverage = response['result']['coverage']
+        self.assertEqual([row['event_count'] for row in coverage], [0, 0, 0, 1])
+        self.assertEqual([row['status'] for row in coverage], ['failed', 'failed', 'failed', 'succeeded'])
+        self.assertTrue(all(any('collision' in gap.lower() for gap in row['gaps']) for row in coverage[:3]))
+
+    def test_changed_numeric_claim_with_unchanged_title_is_an_identity_collision(self):
+        response = self.execute('normalize', {'records': [preliminary_import(), preliminary_import(value='-1.4')]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(response['result']['events'], [])
+        self.assertEqual(len(response['result']['rejected']), 2)
+
+    def test_canonical_import_mix_checks_document_identity_even_with_changed_event_id(self):
+        first = self.execute('normalize', {'records': [preliminary_import()]})['result']
+        canonical = first['events'][0]; canonical['event_id'] = 'synthetic-alternate-canonical-id'
+        response = self.execute('normalize', {'records': [canonical, preliminary_import('SYNTHETIC TWO', '-1.4')],
+                                              'sources': first['sources']})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(response['result']['events'], [])
+        self.assertEqual({row['index'] for row in response['result']['rejected']}, {0, 1})
+        self.assertEqual(len(response['result']['sources']), 2)
+        self.assertTrue(all(row['event_count'] == 0 and row['status'] == 'failed' for row in response['result']['coverage']))
+
+    def test_duplicate_disclosures_and_snapshot_metadata_refreshes_are_idempotent(self):
+        first = preliminary_import(); refreshed = deepcopy(first)
+        row = json.loads(refreshed['text'])[0]; row['備註'] = 'SYNTHETIC unrelated snapshot metadata'
+        refreshed['text'] = json.dumps([row], ensure_ascii=False)
+        refreshed['raw_sha256'] = hashlib.sha256(refreshed['text'].encode()).hexdigest()
+        refreshed['retrieved_at'] = '2024-05-18T09:00:00+08:00'
+        response = self.execute('normalize', {'records': [first, deepcopy(first), refreshed]})
+        self.assertEqual(response['status'], 'succeeded', response['errors'])
+        self.assertEqual(len(response['result']['events']), 1)
+        self.assertEqual(len(response['result']['sources']), 2)
+        self.assertEqual([row['event_count'] for row in response['result']['coverage']], [1, 0, 0])
+        duplicate = deepcopy(first); duplicate['text'] = json.dumps(json.loads(first['text'])*2, ensure_ascii=False)
+        duplicate['raw_sha256'] = hashlib.sha256(duplicate['text'].encode()).hexdigest()
+        response = self.execute('normalize', {'records': [duplicate]})
+        self.assertEqual(response['status'], 'succeeded', response['errors'])
+        self.assertEqual(len(response['result']['events']), 1)
+        replay = self.execute('normalize', {'records': response['result']['events'], 'sources': response['result']['sources']})
+        self.assertEqual(replay['result']['events'], response['result']['events'])
+        earlier = request('normalize', {'records': [preliminary_import()]})
+        earlier['as_of'] = '2024-05-01T00:00:00+08:00'
+        old = self.module().execute(earlier)['result']
+        combined = self.execute('normalize', {'records': old['events']+response['result']['events'],
+                                              'sources': old['sources']+response['result']['sources']})
+        self.assertEqual(combined['status'], 'succeeded', combined['errors'])
+        self.assertEqual(len(combined['result']['events']), 1)
+
+    def test_genuine_serials_remain_distinct_across_imports(self):
+        response = self.execute('normalize', {'records': [preliminary_import(公告序號='1'),
+                                                         preliminary_import('SYNTHETIC TWO', '-1.4', 公告序號='2')]})
+        self.assertEqual(response['status'], 'succeeded', response['errors'])
+        self.assertEqual(len(response['result']['events']), 2)
+
+    def test_sync_reconciles_conflicting_document_identities_across_sources(self):
+        api = self.module(); sources = importlib.import_module('core.financial_sources'); imports = {}
+        for industry, value in [('ci', '-1.5'), ('basi', '-1.4')]:
+            item = monthly_import(); item.update(source_id='twse_income_statement_'+industry,
+                                                url='https://openapi.twse.com.tw/v1/opendata/t187ap06_L_'+industry)
+            item['text'] = json.dumps([{'公司代號': '9999', '年度': '113', '季別': '1', '基本每股盈餘（元）': value}])
+            item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+            imports[item['source_id']] = item
+        context = monthly_import()['context']; context['basis_period'] = 'ytd'
+        with patch.object(sources, 'fetch_official', side_effect=lambda source_id, **kwargs: deepcopy(imports[source_id])):
+            response = api.execute(request('sync', {'source_ids': list(imports), 'context': context}))
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(response['result']['events'], [])
+        self.assertEqual({row['source_id'] for row in response['result']['rejected']}, set(imports))
+        self.assertEqual([row['event_count'] for row in response['result']['coverage']], [0, 0])
+        self.assertEqual(len(response['result']['sources']), 2)
+
+    def test_pdf_reference_metadata_survives_api_and_replay_without_fetching(self):
+        item = event('annual_report'); source = item['sources'][0]
+        source.update(media_type='application/pdf', raw_text=None, artifact_pointer='opaque:synthetic-annual-pdf',
+                      url='https://ir.example.com/synthetic-annual.pdf')
+        item['published']['locator'] = {'page': '1', 'field': 'publication'}
+        item['facts'][0]['proof']['locator'] = {'page': '7', 'field': 'basic EPS'}
+        with patch('requests.get', side_effect=AssertionError('Reference URLs must never be fetched')):
+            response = self.execute('normalize', {'records': [item], 'sources': [source]})
+            self.assertEqual(response['status'], 'succeeded', response['errors'])
+            normalized = response['result']['events'][0]
+            self.assertEqual(normalized['sources'][0]['artifact_pointer'], source['artifact_pointer'])
+            self.assertEqual(normalized['sources'][0]['raw_sha256'], source['raw_sha256'])
+            self.assertEqual(normalized['published']['locator']['page'], '1')
+            self.assertFalse(normalized['published']['verified'])
+            self.assertFalse(normalized['facts'][0]['proof']['verified'])
+            self.assertFalse(normalized['facts'][0]['numeric_verified'])
+            self.assertFalse(normalized['facts'][0]['eligible_for_trading'])
+            self.assertEqual(normalized['availability']['status'], 'pending')
+            replay = self.execute('normalize', {'records': response['result']['events'], 'sources': response['result']['sources']})
+            self.assertEqual(replay['result']['events'], response['result']['events'])
+
     def test_dns_phases_have_killable_fetch_deadlines_and_no_lingering_cli(self):
         import os
         import tempfile
@@ -197,7 +309,8 @@ class FinancialApiTests(unittest.TestCase):
     def test_shared_evidence_registry_is_bounded_and_supports_replay(self):
         item = monthly_import(); rows = json.loads(item['text'])
         rows[0]['備註'] = 'SYNTHETIC ' * 400
-        rows *= 40
+        rows = [dict(rows[0], 公司代號=str(10000+i)) for i in range(40)]
+        item['context']['issuers'] = {row['公司代號']: {'identity': 'SYNTHETIC-'+row['公司代號']} for row in rows}
         item['text'] = json.dumps(rows, ensure_ascii=False)
         item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
         response = self.execute('normalize', {'records': [item]})

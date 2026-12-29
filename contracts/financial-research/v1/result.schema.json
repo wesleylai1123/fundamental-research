@@ -264,7 +264,8 @@
                 "enum": [
                   "application/json",
                   "text/csv",
-                  "text/html"
+                  "text/html",
+                  "application/pdf"
                 ]
               },
               "retrieved_at": {
@@ -289,7 +290,28 @@
               "retrieved_at",
               "artifact_pointer"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "media_type": {
+                      "const": "application/pdf"
+                    }
+                  },
+                  "required": [
+                    "media_type"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "raw_text": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            ]
           },
           "maxItems": 80
         }
@@ -995,7 +1017,8 @@
                 "enum": [
                   "application/json",
                   "text/csv",
-                  "text/html"
+                  "text/html",
+                  "application/pdf"
                 ]
               },
               "retrieved_at": {
@@ -1020,7 +1043,28 @@
               "retrieved_at",
               "artifact_pointer"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "media_type": {
+                      "const": "application/pdf"
+                    }
+                  },
+                  "required": [
+                    "media_type"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "raw_text": {
+                      "type": "null"
+                    }
+                  }
+                }
+              }
+            ]
           },
           "maxItems": 20,
           "minItems": 1

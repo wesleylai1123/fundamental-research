@@ -24,9 +24,10 @@ Operations:
 - `sync`: `{ "source_ids": ["twse_monthly_revenue"], "context": { ... }, "mode": "live" }`.
 
 `result` always contains `events`, `sources`, `coverage`, `rejected`, `capabilities`.
-The shared `sources` registry contains each original raw document once, keyed by
-`raw_sha256`. Event source metadata uses `raw_text: null` and opaque
-`artifact_pointer: "sha256:<hash>"`. For replay, send both `records: result.events`
+The shared `sources` registry contains each original raw document or PDF metadata
+reference once, keyed by `raw_sha256`. Text event source metadata uses `raw_text: null`
+and opaque `artifact_pointer: "sha256:<hash>"`; PDF references retain their supplied
+opaque artifact pointer. For replay, send both `records: result.events`
 and `sources: result.sources` to normalize. Standalone canonical inputs may embed
 raw evidence directly. Registry content hashes are checked before proofs are used;
 the worker never opens artifact pointers as files or fetches reference URLs.
@@ -40,7 +41,14 @@ No real issuer data is included in this example. Canonical normalized event keys
   effective `listing_segment: {start,end}`. A ticker alone never identifies an issuer.
 - `event_id` and `source_event_id` preserve document/revision identity; `revision`
   carries `kind` (original/amendment/postponement/cancellation) and `supersedes`.
-  The normalizer retains every record rather than merging preliminary/formal filings.
+  Preliminary and formal filings retain distinct identities. Across the entire
+  normalize request or sync result, repeated event IDs or issuer/kind/period/revision
+  source-document identities must describe the same business claims. Exact duplicates
+  and acquisition or unrelated snapshot-body refreshes retain one event. Conflicting
+  titles, financial values or other business claims quarantine **every** candidate
+  for that identity, with indexed source/row errors, retained raw sources, and failed
+  partial coverage. Other valid identities remain available. `event_count` counts
+  unique events retained from that source record; duplicate candidates add a coverage gap.
 - `period: {start,end,label}`, `status` (scheduled/released/cancelled), `title`,
   optional-valued `industry`, and `scheduled: {date,at,certainty}` or null. All
   timestamps require explicit offsets and normalize to UTC; date-only fields are ISO dates.
@@ -55,9 +63,14 @@ No real issuer data is included in this example. Canonical normalized event keys
   metadata are rejected even when the final field happens to say `published_date`.
 - `first_seen_at`, `retrieved_at`, `legacy_available_at` (nullable) preserve acquisition
   and pre-existing conservative availability floors.
-- `sources`: source ID, official HTTPS URL, original UTF-8 `raw_sha256`, original
+- `sources`: source ID, HTTPS URL, original content `raw_sha256` (UTF-8 for text), original
   `raw_text` (nullable for pointer-only unverified sources), `media_type`, `retrieved_at`,
   nullable opaque `artifact_pointer`. Payload paths are never opened by the worker.
+  Canonical `application/pdf` references preserve the original document byte hash,
+  URL and opaque artifact pointer with **only** `raw_text: null`. PDF binary/text
+  payloads and parsing are unsupported; page locators (with string `page`) retain
+  unverified publication/numeric provenance and never enable trading. Original
+  imports still accept only json/csv/html.
 - `facts`: metric, nullable finite `value`, `currency`, `unit`, `original` value/currency/unit,
   fact `period`, and `basis` with nature (actual/guidance), period (standalone/ytd),
   scope (consolidated/separate), eps (basic/diluted/not_applicable), assurance
