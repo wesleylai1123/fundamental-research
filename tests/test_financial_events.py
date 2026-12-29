@@ -136,6 +136,28 @@ class FinancialEventTests(unittest.TestCase):
         item['published'].update(at=None, date='2024-05-15', precision='date', locator={'pointer': '/出表日期'})
         with self.assertRaises(ValueError): self.normalize(item)
 
+    def test_full_publication_path_requires_explicit_publication_semantics(self):
+        cases = [({'report_period': {'end': '2024-05-15'}}, '/report_period/end'),
+                 ({'report_period_end': '2024-05-15'}, '/report_period_end'),
+                 ({'report_period': {'published_date': '2024-05-15'}}, '/report_period/published_date'),
+                 ({'extraction': {'publication': {'date': '2024-05-15'}}}, '/extraction/publication/date'),
+                 ({'metadata': {'date': '2024-05-15'}}, '/metadata/date')]
+        for raw, pointer in cases:
+            with self.subTest(pointer=pointer):
+                item = event(); raw['eps'] = '-1.50'; source = item['sources'][0]
+                source['raw_text'] = json.dumps(raw, ensure_ascii=False)
+                source['raw_sha256'] = hashlib.sha256(source['raw_text'].encode()).hexdigest()
+                item['published'].update(at=None, date='2024-05-15', precision='date', locator={'pointer': pointer})
+                with self.assertRaises(ValueError): self.normalize(item)
+
+    def test_nested_explicit_publication_field_remains_verified(self):
+        for pointer, raw in [('/document/publication/date', {'document': {'publication': {'date': '2024-05-15'}}}),
+                             ('/report/published_date', {'report': {'published_date': '2024-05-15'}})]:
+            item = event(); raw['eps'] = '-1.50'; source = item['sources'][0]
+            source['raw_text'] = json.dumps(raw); source['raw_sha256'] = hashlib.sha256(source['raw_text'].encode()).hexdigest()
+            item['published'].update(at=None, date='2024-05-15', precision='date', locator={'pointer': pointer})
+            self.assertEqual(self.normalize(item)['availability']['status'], 'verified')
+
     def test_actual_future_period_cannot_be_hidden_by_unknown_publication(self):
         item = event(); item['published'] = {'at': None, 'date': None, 'precision': 'unknown', 'verified': False, 'source_id': None, 'locator': None}
         item['facts'][0]['period'] = {'start': '2025-01-01', 'end': '2025-03-31', 'label': '2025Q1'}

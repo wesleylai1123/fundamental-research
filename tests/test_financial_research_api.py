@@ -85,6 +85,115 @@ class FinancialApiTests(unittest.TestCase):
                 self.assertEqual(normalized['published']['precision'], 'unknown')
                 self.assertEqual(normalized['sources'][0]['raw_sha256'], monthly_import(format, market)['raw_sha256'])
 
+    def test_identity_mapping_cannot_rewrite_official_issuer_or_add_unknown_fields(self):
+        for extra in [{'code': '7777', 'market': 'TPEX'}, {'market': 'TPEX'}, {'unexpected': 'value'}]:
+            item = monthly_import(); item['context']['issuer_codes'] = ['9999']
+            item['context']['issuers']['9999'].update(extra)
+            response = self.execute('normalize', {'records': [item]})
+            self.assertEqual(response['status'], 'blocked')
+            self.assertEqual(response['result']['events'], [])
+
+    def test_issuer_mapping_must_be_an_object(self):
+        item = monthly_import(); item['context']['issuers'] = ['9999']
+        response = self.execute('normalize', {'records': [item]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertEqual(response['result']['events'], [])
+
+    def test_disclosure_without_any_stable_document_identifier_is_blocked(self):
+        item = monthly_import(); row = {'公司代號': '9999', '主旨': 'SYNTHETIC UNIDENTIFIED DOCUMENT'}
+        item.update(source_id='mops_preliminary_results', text=json.dumps([row]), url='https://mops.twse.com.tw/mops/web/t05st01')
+        item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+        item['context'].update(market='TWSE', period=event()['period'], basis_period='ytd')
+        response = self.execute('normalize', {'records': [item]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertIn('stable source serial', response['errors'][0]['message'])
+
+    def test_preliminary_documents_have_stable_distinct_release_identities(self):
+        item = monthly_import()
+        rows = [{'公司代號': '9999', '主旨': 'SYNTHETIC RELEASE ONE', '發言日期': '113/05/14', '基本每股盈餘（元）': '-1.5'},
+                {'公司代號': '9999', '主旨': 'SYNTHETIC RELEASE TWO', '發言日期': '113/05/15', '基本每股盈餘（元）': '-1.6'}]
+        item.update(source_id='mops_preliminary_results', text=json.dumps(rows, ensure_ascii=False), url='https://mops.twse.com.tw/mops/web/t05st01')
+        item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+        item['context'].update(market='TWSE', period=event()['period'], basis_period='ytd')
+        first = self.execute('normalize', {'records': [item]})
+        self.assertEqual(first['status'], 'succeeded', first['errors'])
+        self.assertEqual(len({e['event_id'] for e in first['result']['events']}), 2)
+        ids = [e['event_id'] for e in first['result']['events']]
+        rows[0]['基本每股盈餘（元）'] = '-1.7'; rows.reverse()
+        item['text'] = json.dumps(rows, ensure_ascii=False); item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+        item['first_seen_at'] = item['retrieved_at'] = '2024-05-20T00:00:00+08:00'
+        refreshed = self.execute('normalize', {'records': [item]})
+        self.assertEqual(sorted(ids), sorted(e['event_id'] for e in refreshed['result']['events']))
+
+    def test_ambiguous_preliminary_document_collisions_are_explicitly_blocked(self):
+        item = monthly_import(); rows = [
+            {'公司代號': '9999', '主旨': title, '發言日期': '113/05/15', '基本每股盈餘（元）': value}
+            for title, value in [('SYNTHETIC ONE', '-1.5'), ('SYNTHETIC TWO', '-1.6')]]
+        item.update(source_id='mops_preliminary_results', text=json.dumps(rows), url='https://mops.twse.com.tw/mops/web/t05st01')
+        item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+        item['context'].update(market='TWSE', period=event()['period'], basis_period='ytd')
+        response = self.execute('normalize', {'records': [item]})
+        self.assertEqual(response['status'], 'blocked')
+        self.assertTrue(any('collision' in row['message'].lower() for row in response['errors']))
+        self.assertEqual(response['result']['events'], [])
+        for index, row in enumerate(rows): row['公告序號'] = str(index+1)
+        item['text'] = json.dumps(rows); item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
+        response = self.execute('normalize', {'records': [item]})
+        self.assertEqual(response['status'], 'succeeded', response['errors'])
+        self.assertEqual(len({e['event_id'] for e in response['result']['events']}), 2)
+
+    def test_dns_phases_have_killable_fetch_deadlines_and_no_lingering_cli(self):
+        import os
+        import tempfile
+        import time
+        self.module(); sources = importlib.import_module('core.financial_sources')
+        for stalled_call in [1, 2]:
+            with tempfile.TemporaryDirectory(dir=ROOT/'artifacts') as directory:
+                path = Path(directory)
+                marker = path/'dns-entered.txt'
+                hook = ('import socket,time,pathlib\n'
+                        '_calls=0\n'
+                        'def blocked_dns(*args,**kwargs):\n'
+                        ' global _calls\n'
+                        ' _calls+=1\n'
+                        f' if _calls>={stalled_call}:\n'
+                        f'  pathlib.Path({str(marker)!r}).write_text("DNS entered")\n'
+                        '  time.sleep(60)\n'
+                        ' return [(socket.AF_INET,socket.SOCK_STREAM,6,"",("1.1.1.1",443))]\n'
+                        'socket.getaddrinfo=blocked_dns\n')
+                (path/'sitecustomize.py').write_text(hook, encoding='utf-8')
+                runner = ('import sys,time\nfrom core.financial_sources import fetch_official\n'
+                          'start=time.monotonic()\n'
+                          'try: fetch_official("twse_monthly_revenue",timeout=2)\n'
+                          'except ValueError as error:\n'
+                          ' print(str(error));sys.exit(0 if "timed out" in str(error).lower() else 3)\n'
+                          'sys.exit(4)\n')
+                env = dict(os.environ, PYTHONPATH=directory+os.pathsep+os.environ.get('PYTHONPATH', ''))
+                start = time.monotonic()
+                completed = subprocess.run([sys.executable, '-c', runner], cwd=ROOT, env=env,
+                                           capture_output=True, text=True, timeout=7)
+                self.assertEqual(completed.returncode, 0, completed.stderr+completed.stdout)
+                self.assertTrue(marker.exists(), 'The stalled DNS phase must actually be entered')
+                self.assertLess(time.monotonic()-start, 6)
+
+    def test_aggregate_sync_deadline_retains_completed_source_and_skips_remaining(self):
+        import time
+        api = self.module(); sources = importlib.import_module('core.financial_sources'); calls = []
+        def fetch(source_id, **kwargs):
+            calls.append(source_id)
+            if len(calls) == 2:
+                time.sleep(.25)
+                raise sources.SourceTimeoutError('Source timed out')
+            return monthly_import()
+        with patch.object(api, 'SYNC_WORK_SECONDS', .2), patch.object(sources, 'fetch_official', side_effect=fetch):
+            response = self.execute('sync', {'source_ids': ['twse_monthly_revenue', 'tpex_monthly_revenue', 'twse_income_statement_ci'],
+                                             'context': monthly_import()['context']})
+        self.assertEqual(calls, ['twse_monthly_revenue', 'tpex_monthly_revenue'])
+        self.assertEqual(len(response['result']['sources']), 1)
+        self.assertEqual(len(response['result']['events']), 1)
+        self.assertEqual(len(response['result']['coverage']), 3)
+        self.assertTrue(any('timed out' in (row['error'] or '').lower() for row in response['result']['coverage'][1:]))
+
     def test_shared_evidence_registry_is_bounded_and_supports_replay(self):
         item = monthly_import(); rows = json.loads(item['text'])
         rows[0]['備註'] = 'SYNTHETIC ' * 400
@@ -179,7 +288,7 @@ class FinancialApiTests(unittest.TestCase):
                     self.assertEqual(normalized['scheduled']['date'], '2024-06-01')
 
     def test_mops_free_text_announcement_stays_unverified_numeric(self):
-        item = monthly_import(); row = {'公司代號': '9999', '主旨': 'SYNTHETIC PRELIMINARY', '說明': 'Synthetic self-assessed EPS -1.5'}
+        item = monthly_import(); row = {'公司代號': '9999', '主旨': 'SYNTHETIC PRELIMINARY', '公告序號': 'SYNTHETIC-DOC-1', '說明': 'Synthetic self-assessed EPS -1.5'}
         item.update(source_id='mops_preliminary_results', text=json.dumps([row]), url='https://mops.twse.com.tw/mops/web/t05st01')
         item['raw_sha256'] = hashlib.sha256(item['text'].encode()).hexdigest()
         item['context'].update(market='TWSE', period=event()['period'], basis_period='ytd', nature='actual')
@@ -191,7 +300,7 @@ class FinancialApiTests(unittest.TestCase):
     def test_sync_has_per_source_failures_and_unavailable_categories(self):
         self.module()
         sources = importlib.import_module('core.financial_sources')
-        def fetch(source_id):
+        def fetch(source_id, **kwargs):
             if source_id == 'twse_monthly_revenue': return monthly_import()
             raise ValueError('synthetic unavailable source')
         with patch.object(sources, 'fetch_official', side_effect=fetch):
@@ -254,7 +363,7 @@ class FinancialApiTests(unittest.TestCase):
                                        iter_content=lambda chunk_size: iter([content]))
             with patch.object(sources.socket, 'getaddrinfo', return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('1.1.1.1', 443))]), \
                  patch.object(sources.requests, 'get', return_value=nullcontext(response)):
-                with self.assertRaises(ValueError): sources.fetch_official('twse_monthly_revenue')
+                with self.assertRaises(ValueError): sources._download_official('twse_monthly_revenue')
 
     def test_shared_registry_hash_tamper_is_rejected(self):
         response = self.execute('normalize', {'records': [event()]})

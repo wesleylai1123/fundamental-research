@@ -259,6 +259,30 @@ def _period(period):
     return start, end
 
 
+def _publication_locator(locator):
+    """Recognize publication semantics throughout a source path, not just its leaf."""
+    if 'pointer' in locator:
+        parts = [part.replace('~1', '/').replace('~0', '~')
+                 for part in locator['pointer'].split('/')[1:]]
+    else:
+        parts = [locator['field']]
+    parts = [re.sub(r'[\W_]+', '', part.casefold()) for part in parts if not part.isdigit()]
+    prohibited = ('period', 'extract', 'retriev', 'firstseen', 'acqui', 'snapshot',
+                  'reportdate', 'reportingdate', 'fiscalyear', 'asof', '出表', '報表日期',
+                  '報告期間', '資料年月', '年度', '季別', '截止日期', '擷取', '取得日期')
+    if any(any(term in part for term in prohibited) for part in parts):
+        raise ValueError('Extraction metadata or report period cannot prove publication')
+    explicit = {'publication', 'publishedat', 'publisheddate', 'publicationdate',
+                'publicationtime', 'datepublished', 'announcementdate', 'announcementtime',
+                'announcedat', 'announceddate', 'releasedat', 'releasedate', 'disclosedat',
+                'disclosuredate', '發言日期', '公告日期', '發布日期', '發佈日期', '公告時間'}
+    containers = {'publication', 'published', 'announcement', 'disclosure', 'release'}
+    nested = (len(parts) >= 2 and parts[-2] in containers
+              and parts[-1] in {'at', 'date', 'time', 'timestamp'})
+    if not parts or (parts[-1] not in explicit and not nested):
+        raise ValueError('Publication proof requires an explicit publication field or container')
+
+
 def normalize_event(record, *, mode='historical_replay', as_of, source_registry=(), evidence_cache=None):
     """Validate evidence and compute availability; never infer a publication time."""
     if mode not in ('historical_replay', 'live'):
@@ -317,11 +341,7 @@ def normalize_event(record, *, mode='historical_replay', as_of, source_registry=
     if publication['verified']:
         if not publication['source_id'] or not publication['locator']:
             raise ValueError('Verified publication needs raw evidence linkage')
-        locator = publication['locator']
-        field = locator.get('field', locator.get('pointer', '').rsplit('/', 1)[-1]).casefold()
-        if field in {'出表日期', '資料年月', '年度', '季別', 'date', 'year', 'season',
-                     'report_date', 'retrieved_at', 'first_seen_at', 'extracted_at', 'period_end'}:
-            raise ValueError('Extraction metadata or report period cannot prove publication')
+        _publication_locator(publication['locator'])
         proven, raw = evidence(sources[publication['source_id']], publication['locator'], cache)
         if not proven:
             publication['verified'] = False

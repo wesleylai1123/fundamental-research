@@ -10,13 +10,23 @@ from copy import deepcopy
 from datetime import date, datetime, timezone
 import hashlib
 import ipaddress
+import json
+import os
 import socket
+import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 import requests
 
-from core.financial_events import (KINDS, MAX_SOURCE_BYTES, SCALES, normalize_event, number,
-                                   official_url, payload_hash, source_date, source_rows, timestamp)
+from core.financial_events import (KINDS, MAX_SOURCE_BYTES, ROOT, SCALES, normalize_event, number,
+                                   official_url, payload_hash, source_date, source_rows, strict_json, timestamp)
+
+FETCH_TIMEOUT_SECONDS = 20.0
+
+
+class SourceTimeoutError(ValueError):
+    """A source did not finish within the caller's remaining work budget."""
 
 MEDIA = {'json': 'application/json', 'csv': 'text/csv', 'html': 'text/html'}
 METADATA = {'TWSE': 'https://openapi.twse.com.tw/v1/swagger.json',
@@ -46,8 +56,38 @@ def capabilities():
             'historical_publication_required': True}
 
 
-def fetch_official(source_id):
-    """Bounded GET of a registry URL only, with one retry and no redirects."""
+def fetch_official(source_id, *, timeout=FETCH_TIMEOUT_SECONDS):
+    """Killable boundary bounds every DNS, retry, download and parse phase."""
+    if source_id not in SOURCES:
+        raise ValueError('Unknown fixed official source')
+    if not isinstance(timeout, (float, int)) or not 0 < timeout <= FETCH_TIMEOUT_SECONDS:
+        raise SourceTimeoutError('Official source timed out before fetch could start')
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen([sys.executable, '-m', 'core.financial_sources', '--fetch-worker', source_id],
+                               cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        content, errors = process.communicate(timeout=max(0, deadline-time.monotonic()))
+    except subprocess.TimeoutExpired as error:
+        process.kill()
+        # This worker creates no descendants: kill + communicate reaps it and closes
+        # inherited pipes, so blocked resolver calls cannot delay Python/CLI exit.
+        process.communicate()
+        raise SourceTimeoutError('Official source timed out (including DNS and retries)') from error
+    if len(content) > 2*MAX_SOURCE_BYTES + 65536:
+        raise ValueError('Official worker output exceeds bounded response size')
+    if process.returncode:
+        message = errors.decode('utf-8', errors='replace').strip()[:1000]
+        raise ValueError('Official source fetch failed: '+message)
+    result = strict_json(content.decode('utf-8'))
+    if not isinstance(result, dict) or result.get('source_id') != source_id:
+        raise ValueError('Invalid official source worker response')
+    return result
+
+
+def _download_official(source_id):
+    """Worker-only fixed URL transport; its parent enforces the absolute deadline."""
     if source_id not in SOURCES:
         raise ValueError('Unknown fixed official source')
     url = SOURCES[source_id]['url']; host = urlsplit(url).hostname
@@ -130,9 +170,14 @@ def _fact(metric, raw, field, row_index, period, context, *, eps='not_applicable
 def _convert(row, index, item, source, context, source_reference):
     _, code = _field(row, '公司代號', 'SecuritiesCompanyCode', '公司代碼')
     code = str(code).strip()
-    issuer_identity = context.get('issuers', {}).get(code)
+    identities = context.get('issuers', {})
+    if not isinstance(identities, dict):
+        raise ValueError('Issuer mappings must be an object keyed by official issuer code')
+    issuer_identity = identities.get(code)
     if not isinstance(issuer_identity, dict):
         raise ValueError('Issuer identity or effective listing segment required for '+code)
+    if set(issuer_identity) not in ({'identity'}, {'listing_segment'}):
+        raise ValueError('Issuer mapping accepts only identity or listing_segment; official market/code cannot be overridden')
     market = source.get('market', context.get('market'))
     category = source['category']; facts = []; scheduled = None
     if category == 'monthly_revenue':
@@ -182,8 +227,18 @@ def _convert(row, index, item, source, context, source_reference):
                              source_id='original', locator={'row': index, 'field': field})
     _, title = _field(row, '主旨', '標題', '公司名稱', 'CompanyName', required=False)
     _, source_id = _field(row, '序號', '公告序號', 'SourceEventID', required=False)
-    source_id = (f'{code}:{published["date"] or period["label"]}:{source_id}' if source_id
-                 else f'{market}:{code}:{kind}:{period["label"]}:{scheduled["date"] if scheduled else ""}')
+    if source_id is not None and str(source_id).strip():
+        source_id = f'{code}:{published["date"] or period["label"]}:serial:{source_id}'
+    elif category in ('investor_conference', 'preliminary_results'):
+        scheduled_date = scheduled['date'] if scheduled else None
+        if not published['date'] and not scheduled_date:
+            raise ValueError('Disclosure needs a stable source serial or publication/scheduled document identifier')
+        _, publication_time = _field(row, '發言時間', '公告時間', '發布時間', required=False)
+        _, scheduled_time = _field(row, '召開法人說明會時間', '法人說明會時間', required=False)
+        source_id = (f'{market}:{code}:{kind}:{period["label"]}:publication:{published["date"] or ""}:'
+                     f'{publication_time or ""}:scheduled:{scheduled_date or ""}:{scheduled_time or ""}')
+    else:
+        source_id = f'{market}:{code}:{kind}:{period["label"]}'
     revision = deepcopy(context.get('revision', {'kind': 'original', 'supersedes': None}))
     event_id = payload_hash({'source': item['source_id'], 'source_event_id': source_id,
                              'issuer': {'market': market, 'code': code, **issuer_identity},
@@ -199,7 +254,7 @@ def _convert(row, index, item, source, context, source_reference):
     return result
 
 
-def normalize_import(item, *, mode, as_of):
+def normalize_import(item, *, mode, as_of, deadline=None):
     required = {'source_id', 'format', 'text', 'raw_sha256', 'url', 'first_seen_at', 'retrieved_at', 'context'}
     if set(item) != required: raise ValueError('Original import fields must match documented contract')
     source = SOURCES.get(item['source_id']) or IMPORT_SOURCES.get(item['source_id'])
@@ -227,8 +282,14 @@ def normalize_import(item, *, mode, as_of):
                  'raw_text': item['text'], 'media_type': MEDIA[item['format']],
                  'retrieved_at': item['retrieved_at'], 'artifact_pointer': None}
     events = []; rejected = []; cache = {}; observed = set(); excluded = 0
+    event_rows = {}; collisions = set(); interrupted = False
     event_reference = {**reference, 'raw_text': None, 'artifact_pointer': 'sha256:'+item['raw_sha256']}
     for index, row in enumerate(rows):
+        if deadline is not None and time.monotonic() >= deadline:
+            rejected.append({'code': 'SOURCE_NORMALIZE_TIMEOUT', 'message': 'Source conversion timed out; remaining rows unprocessed',
+                             'index': index, 'source_id': item['source_id']})
+            interrupted = True
+            break
         try:
             _, row_code = _field(row, '公司代號', 'SecuritiesCompanyCode', '公司代碼')
             row_code = str(row_code).strip()
@@ -237,7 +298,18 @@ def normalize_import(item, *, mode, as_of):
                 continue
             observed.add(row_code)
             converted = _convert(row, index, item, source, context, event_reference)
-            events.append(normalize_event(converted, mode=mode, as_of=as_of, source_registry=[reference], evidence_cache=cache))
+            normalized = normalize_event(converted, mode=mode, as_of=as_of, source_registry=[reference], evidence_cache=cache)
+            event_id = normalized['event_id']
+            if source['category'] in ('investor_conference', 'preliminary_results'):
+                if event_id in event_rows or event_id in collisions:
+                    if event_id in event_rows:
+                        events = [event for event in events if event['event_id'] != event_id]
+                        rejected.append({'code': 'DOCUMENT_ID_COLLISION', 'message': 'Unresolved document identity collision; supply an official serial/time identifier',
+                                         'index': event_rows.pop(event_id), 'source_id': item['source_id']})
+                    collisions.add(event_id)
+                    raise ValueError('Unresolved document identity collision; supply an official serial/time identifier')
+                event_rows[event_id] = index
+            events.append(normalized)
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             rejected.append({'code': 'INVALID_SOURCE_ROW', 'message': str(error)[:1000], 'index': index, 'source_id': item['source_id']})
     gaps = ['Snapshot/import does not establish complete market or historical coverage']
@@ -246,13 +318,17 @@ def normalize_import(item, *, mode, as_of):
     if source['category'] in ('investor_conference', 'preliminary_results'):
         gaps.append('Free-text/PDF numerical claims require explicit field/page evidence; no inferred financial facts')
     missing = sorted(requested - observed) if requested is not None else []
-    if missing:
+    if interrupted:
+        gaps.append('Conversion timed out; remaining rows and requested issuer coverage are unresolved')
+    if missing and not interrupted:
         gaps.append('Requested issuers absent from this official source: '+','.join(missing))
         rejected.append({'code': 'MISSING_REQUESTED_ISSUER', 'message': 'Requested issuers absent: '+','.join(missing),
                          'source_id': item['source_id']})
     coverage = {'source_id': item['source_id'], 'status': 'failed' if rejected else 'succeeded',
                 'event_count': len(events), 'gaps': gaps,
-                'error': 'Partial source conversion or missing requested issuers' if rejected else None, 'raw_sha256': item['raw_sha256'],
+                'error': ('Source conversion timed out; partial evidence retained' if interrupted
+                          else 'Partial source conversion or missing requested issuers' if rejected else None),
+                'raw_sha256': item['raw_sha256'],
                 'scope': 'selected_issuers' if requested is not None else 'full_source',
                 'requested_codes': sorted(requested) if requested is not None else [], 'missing_codes': missing,
                 'excluded_row_count': excluded}
@@ -263,3 +339,21 @@ def unavailable_coverage():
     return [{'source_id': market.lower()+'_'+kind, 'status': 'unavailable', 'event_count': 0,
              'gaps': ['No verified bulk endpoint; use original MOPS JSON/CSV/HTML import with publication and numeric evidence'],
              'error': None} for market in ('TWSE', 'TPEX') for kind in ('investor_conference', 'preliminary_results')]
+
+
+def _worker_main():
+    if len(sys.argv) != 3 or sys.argv[1] != '--fetch-worker' or sys.argv[2] not in SOURCES:
+        print('Only registered official fetch worker operations are accepted', file=sys.stderr)
+        return 2
+    try:
+        result = _download_official(sys.argv[2])
+        sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False, allow_nan=False,
+                                           separators=(',', ':')).encode('utf-8'))
+        return 0
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        print(str(error)[:1000], file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(_worker_main())

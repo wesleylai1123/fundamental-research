@@ -47,6 +47,12 @@ No real issuer data is included in this example. Canonical normalized event keys
 - `published: {at,date,precision,verified,source_id,locator}` distinguishes precise,
   date-only and unknown publication. Verification requires matching raw source evidence;
   extraction dates and report periods never count as publication evidence.
+  The complete decoded locator path must identify an explicit publication field
+  (for example `publication`, `published_at`, `published_date`, `公告日期`) or a
+  date/time field directly under `publication`/`announcement`/`disclosure`/`release`.
+  Nested paths such as `/document/publication/date` remain valid. Ambiguous date
+  fields and any path through report-period, extraction, retrieval or snapshot
+  metadata are rejected even when the final field happens to say `published_date`.
 - `first_seen_at`, `retrieved_at`, `legacy_available_at` (nullable) preserve acquisition
   and pre-existing conservative availability floors.
 - `sources`: source ID, official HTTPS URL, original UTF-8 `raw_sha256`, original
@@ -79,6 +85,8 @@ Official imports contain `source_id`, `format` (json/csv/html), original `text`,
 `raw_sha256`, `url`, `first_seen_at`, `retrieved_at`, and `context`. `context.issuers`
 maps company codes to `{identity}` or `{listing_segment}`; caller-supplied basis
 fields (`scope`, `currency`, `unit`, `assurance`) must describe the original source.
+Each mapping entry contains exactly `identity` or `listing_segment`; reserved or
+unknown keys are rejected. Official source market and company code are authoritative.
 Source-specific adapters map official header aliases and preserve raw row/field locators.
 Raw evidence and metadata belong in ignored `artifacts/`, never committed market data.
 
@@ -105,7 +113,17 @@ The fixed URLs and header aliases were checked against the official
 base is `https://www.tpex.org.tw/openapi/v1/`. Network sync uses `requests` with
 certificate and hostname verification enabled, fixed registry URLs, public DNS
 addresses, no redirects, 4 MiB per response, 3/8-second connect/read timeouts,
-15-second streaming deadline per attempt, and at most one retry. `requests` uses its
+15-second streaming deadline per attempt, and at most one retry. Each fetch runs
+inside a killable Python subprocess with a
+20-second absolute bound covering interpreter startup, every DNS lookup (including
+requests' own lookup), all retries, TLS, reads, and parsing. Sync has a shared
+30-second work deadline; fetches receive only the remaining budget and conversion
+checks that deadline before each row. Completed evidence is retained, incomplete
+conversion and unstarted sources return explicit failed/timeout coverage, and no
+new work starts after the deadline. This reserves time within the platform client's
+45-second process limit for validation, hashes and response serialization. Blocked
+resolver calls run only in workers that are killed and reaped, so they cannot keep
+the CLI alive after a timeout. `requests` uses its
 established CA bundle, avoiding Python 3.14's stricter urllib certificate-profile
 interoperability issue observed with these exchanges on Windows. No TLS checks
 are disabled. Both `requests` and Windows timezone data are declared in the
@@ -119,8 +137,14 @@ these capabilities gaps. Their MOPS original-import adapters are
 `context.period`, and explicit fact basis. Supported original aliases include
 `公司代號`/`公司代碼`, `主旨`/`標題`, `發言日期`/`公告日期`/`發布日期`, and
 `召開法人說明會日期`/`法人說明會日期`/`召開日期`. ROC dates are accepted only
-through these source adapters. Original flat JSON/CSV/HTML tables retain raw evidence;
-merged/nested HTML tables are rejected with layout errors. Free-text/PDF financial
+through these source adapters. Original flat JSON/CSV/HTML tables retain raw evidence.
+Document IDs use an official serial (`序號`/`公告序號`/`SourceEventID`) where present,
+otherwise explicit publication/scheduled date and time identifiers. A report period,
+title, changing numerical value, retrieval time or snapshot hash alone cannot identify
+a disclosure document. Missing identifiers or unresolved same-identifier collisions
+are rejected explicitly, retaining the original raw source. Different release dates
+remain distinct; ordinary snapshot refreshes retain stable business event IDs.
+Merged/nested HTML tables are rejected with layout errors. Free-text/PDF financial
 claims are retained in raw evidence, not guessed as numerical fields. For corporate
 IR documents or unsupported table layouts, supply a canonical event and explicit
 numeric/publication locators. Page-only pointers remain unverified. Canonical
