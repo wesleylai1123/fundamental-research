@@ -1,0 +1,80 @@
+{
+  "event_id": "synthetic-event-1",
+  "kind": "quarterly_report",
+  "issuer": {
+    "market": "TWSE",
+    "code": "9999",
+    "identity": "SYNTHETIC-LEGAL-ENTITY-1"
+  },
+  "source_event_id": "synthetic-document-1",
+  "period": {
+    "start": "2024-01-01",
+    "end": "2024-03-31",
+    "label": "2024Q1"
+  },
+  "status": "released",
+  "scheduled": null,
+  "published": {
+    "at": "2024-05-15T17:00:00+08:00",
+    "date": null,
+    "precision": "timestamp",
+    "verified": true,
+    "source_id": "document",
+    "locator": {
+      "pointer": "/publication"
+    }
+  },
+  "first_seen_at": "2024-05-16T09:00:00+08:00",
+  "retrieved_at": "2024-05-17T09:00:00+08:00",
+  "legacy_available_at": null,
+  "title": "SYNTHETIC TEST ONLY",
+  "industry": null,
+  "revision": {
+    "kind": "original",
+    "supersedes": null
+  },
+  "facts": [
+    {
+      "metric": "eps",
+      "value": -1.5,
+      "currency": "TWD",
+      "unit": "TWD/share",
+      "original": {
+        "value": -1.5,
+        "currency": "TWD",
+        "unit": "TWD/share"
+      },
+      "period": {
+        "start": "2024-01-01",
+        "end": "2024-03-31",
+        "label": "2024Q1"
+      },
+      "basis": {
+        "nature": "actual",
+        "period": "ytd",
+        "scope": "consolidated",
+        "eps": "basic",
+        "assurance": "reviewed"
+      },
+      "proof": {
+        "source_id": "document",
+        "locator": {
+          "pointer": "/eps"
+        },
+        "raw_value": "-1.50",
+        "verified": true
+      }
+    }
+  ],
+  "sources": [
+    {
+      "source_id": "document",
+      "url": "https://mops.twse.com.tw/mops/web/t164sb04",
+      "raw_sha256": "0182c5a294a82d116c3fac184420312201c4189f60d74b3bfdb988464830758a",
+      "raw_text": "{\"eps\": \"-1.50\", \"publication\": \"2024-05-15T17:00:00+08:00\"}",
+      "media_type": "application/json",
+      "retrieved_at": "2024-05-17T09:00:00+08:00",
+      "artifact_pointer": null
+    }
+  ]
+}

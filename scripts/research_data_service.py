@@ -8,7 +8,9 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from core.research_data_api import execute
+from core.research_data_api import execute as execute_data
+from core.financial_research_api import execute as execute_financial
+from core.financial_events import strict_json
 
 MAX_INPUT=24*1024*1024
 
@@ -32,7 +34,10 @@ def main(argv=None):
             raw=args.request.read_bytes()
         if len(raw)>MAX_INPUT:raise ValueError('資料請求超過24MiB')
         request=json.loads(raw.decode('utf-8-sig'))
-        response=execute(request)
+        if isinstance(request,dict) and request.get('contract')=='FinancialResearchRequestV1':
+            request=strict_json(raw.decode('utf-8-sig'))
+        response=(execute_financial(request) if isinstance(request,dict) and
+                  request.get('contract')=='FinancialResearchRequestV1' else execute_data(request))
         content=(json.dumps(response,ensure_ascii=False,sort_keys=True,allow_nan=False)+'\n').encode('utf-8')
         if args.stdio:
             sys.stdout.buffer.write(content)
@@ -46,7 +51,7 @@ def main(argv=None):
             finally:
                 if staged:staged.unlink(missing_ok=True)
         return 0
-    except (ValueError,TypeError,KeyError,OSError) as error:
+    except (ValueError,TypeError,KeyError,OSError,RecursionError) as error:
         print('Research data request failed: '+str(error),file=sys.stderr)
         return 2
 
